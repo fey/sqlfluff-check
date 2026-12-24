@@ -1,4 +1,0 @@
-test:
-  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-  script:
-    - uv run python -m unittest discover tests

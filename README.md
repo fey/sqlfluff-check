@@ -1,4 +1,4 @@
-# sql-check
+# sqlfluff-check
 
 Скрипт проверяет файлы `.sql` по общим правилам команды. Внутри работает [SQLFluff](https://docs.sqlfluff.com/), нужен только [uv](https://docs.astral.sh/uv/), остальное он поставит сам.
 
@@ -45,13 +45,24 @@ check-sql:
     - uv run check_sql.py sql/
 ```
 
+## GitHub Actions
+
+Скопируйте `check_sql.py` в свой репозиторий и добавьте шаги в задачу.
+
+```yaml
+steps:
+  - uses: actions/checkout@v7.0.1
+  - uses: astral-sh/setup-uv@v10.4.2
+  - run: uv run check_sql.py sql/
+```
+
 ## pre-commit
 
-Подставьте адрес этого репозитория и хеш коммита или тег.
+Подставьте хеш коммита или тег.
 
 ```yaml
 repos:
-  - repo: <адрес репозитория>
+  - repo: https://github.com/fey/sqlfluff-check
     rev: <тег или хеш>
     hooks:
       - id: check-sql
