@@ -84,7 +84,7 @@ const saveCache = async (key, pyodide, run) => {
 
 const init = async () => {
   postMessage({ type: "progress", text: "Запускаю Python…" });
-  const [response, pyodide] = await Promise.all([fetch("check_sql.py"), loadPyodide()]);
+  const [response, pyodide] = await Promise.all([fetch("check_sql.py", { cache: "no-cache" }), loadPyodide()]);
   if (!response.ok) throw new Error(`check_sql.py: ${response.status}`);
   const script = await response.text();
   const requirement = script.match(/sqlfluff==[\d.]+/)[0];

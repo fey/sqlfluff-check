@@ -1,0 +1,55 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Открывает страницу проверки SQL локально: uv run serve.py [--port 8000] [--no-open]"""
+
+import argparse
+import sys
+import webbrowser
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+class Handler(SimpleHTTPRequestHandler):
+    # В Windows тип .js берётся из реестра и бывает неверным, тогда браузер не запустит worker.js.
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript"}
+
+    def end_headers(self):
+        # Правка правил в check_sql.py видна сразу после обновления страницы.
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Страница проверки SQL на своём компьютере")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--no-open", action="store_true", help="не открывать браузер")
+    args = parser.parse_args()
+
+    handler = partial(Handler, directory=str(Path(__file__).resolve().parent))
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
+    except OSError as error:
+        print(f"Порт {args.port} не открылся ({error}). Укажите другой: --port 8001", file=sys.stderr)
+        return 1
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"Страница открыта на {url}, остановить: Ctrl+C", flush=True)
+    if not args.no_open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

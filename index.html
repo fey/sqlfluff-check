@@ -70,6 +70,14 @@ join users u on o.user_id = u.id;
     </section>
   </div>
 </main>
+<script>
+// С диска браузер не запускает worker.js.
+if (location.protocol === "file:") {
+  document.getElementById("status").textContent = "С диска страница не работает";
+  document.getElementById("hint").textContent = "Запустите в каталоге репозитория: uv run serve.py";
+  document.querySelectorAll(".bar button").forEach((button) => { button.disabled = true; });
+}
+</script>
 <script type="module">
 const RULES = {
   CP01: "Ключевое слово пишется в верхнем регистре",
