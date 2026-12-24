@@ -1,0 +1,7 @@
+- id: check-sql
+  name: check-sql
+  description: Проверка SQL по общим правилам команды
+  entry: check_sql.py
+  language: script
+  files: \.sql$
+  require_serial: true
