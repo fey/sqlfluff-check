@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Проверка SQL</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7f5, #161917);
+  --panel: light-dark(#fff, #1f2321);
+  --text: light-dark(#1d2420, #e6ebe7);
+  --muted: light-dark(#5b665f, #9daaa2);
+  --line: light-dark(#d5dbd6, #39413c);
+  --accent: light-dark(#0b6b4a, #5fcf9f);
+  --on-accent: light-dark(#fff, #10201a);
+  --bad: light-dark(#b3261e, #ff9a90);
+  --warn: light-dark(#8a5a00, #f0c060);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 40px; }
+h1 { font-size: 1.6rem; margin: 0; }
+p { margin: 4px 0 0; max-width: 70ch; }
+.muted { color: var(--muted); }
+a { color: var(--accent); }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 20px 0 12px; }
+select, button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+button { cursor: pointer; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 800px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+textarea { width: 100%; height: 60vh; min-height: 260px; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: 14px/1.6 ui-monospace, monospace; white-space: pre; tab-size: 4; }
+@media (max-width: 800px) { textarea { height: 35vh; min-height: 200px; } }
+#status { margin: 0 0 8px; font-weight: 600; }
+ul { list-style: none; margin: 0; padding: 0; }
+li button { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; padding: 10px 4px; overflow-wrap: anywhere; }
+li button:hover { background: var(--panel); }
+li b { color: var(--bad); }
+li.warning b { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Проверка SQL</h1>
+  <p class="muted">Запрос проверяется в вашем браузере и никуда не отправляется. Правила те же, что в <a href="https://github.com/fey/sqlfluff-check">check_sql.py</a>.</p>
+  <div class="bar">
+    <label for="dialect">Диалект</label>
+    <select id="dialect">
+      <option value="postgres">PostgreSQL</option>
+      <option value="flink">Flink SQL</option>
+      <option value="prostore">Prostore</option>
+    </select>
+    <button class="main" id="check" disabled>Проверить</button>
+    <button id="fix" disabled>Исправить</button>
+    <span class="muted" id="version"></span>
+  </div>
+  <div class="cols">
+    <textarea id="sql" spellcheck="false" aria-label="Запрос SQL">select *
+from orders o
+join users u on o.user_id = u.id;
+</textarea>
+    <section aria-label="Результат">
+      <p id="status" role="status">Загружаю проверку…</p>
+      <p class="muted" id="hint">Первый запуск занимает до минуты, потом быстрее.</p>
+      <ul id="list"></ul>
+    </section>
+  </div>
+</main>
+<script type="module">
+const RULES = {
+  CP01: "Ключевое слово пишется в верхнем регистре",
+  AL01: "Псевдоним таблицы задаётся через AS",
+  AM04: "Вместо * перечислите нужные колонки",
+  AM05: "Укажите тип соединения, например INNER JOIN",
+  PRS: "Не удалось разобрать запрос с этого места",
+  LXR: "Непонятный символ",
+};
+const $ = (id) => document.getElementById(id);
+const sql = $("sql");
+const buttons = [$("check"), $("fix")];
+let fixing = false;
+
+const show = (status, hint = "") => {
+  $("status").textContent = status;
+  $("hint").textContent = hint;
+  $("list").replaceChildren();
+};
+const busy = (value) => buttons.forEach((button) => { button.disabled = value; });
+
+const goTo = (line, pos) => {
+  const start = sql.value.split("\n").slice(0, line - 1).reduce((sum, row) => sum + row.length + 1, 0);
+  const end = sql.value.indexOf("\n", start);
+  sql.focus();
+  sql.setSelectionRange(start + pos - 1, end < 0 ? sql.value.length : end);
+};
+
+const render = ({ violations, fixed, broken }) => {
+  if (fixed !== null) sql.value = fixed;
+  const errors = violations.filter((item) => !item.warning).length;
+  const title = errors ? `Нарушений: ${errors}` : broken ? "Проверено не всё" : "Нарушений нет";
+  let hint = "";
+  if (broken) hint = "Неразобранный участок правилами не проверен.";
+  if (fixing && broken) hint = "Исправить нельзя, пока запрос не разбирается целиком.";
+  if (fixing && !broken) hint = errors ? "Остальное нужно поправить руками." : "Исправлено автоматически.";
+  show(title, hint);
+  $("list").append(...violations.map((item) => {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    const code = document.createElement("b");
+    row.className = item.warning ? "warning" : "";
+    code.textContent = item.code;
+    button.append(`Строка ${item.line}, позиция ${item.pos} `, code, document.createElement("br"), RULES[item.code] ?? item.text);
+    button.addEventListener("click", () => goTo(item.line, item.pos));
+    row.append(button);
+    return row;
+  }));
+};
+
+const worker = new Worker("worker.js", { type: "module" });
+const send = (fix) => {
+  if (!sql.value.trim()) return show("Вставьте запрос");
+  fixing = fix;
+  busy(true);
+  show("Проверяю…");
+  worker.postMessage({ sql: sql.value, dialect: $("dialect").value, fix });
+};
+const failed = (text) => show("Проверка не загрузилась", `Нужен доступ к cdn.jsdelivr.net, pypi.org и files.pythonhosted.org. ${text}`);
+
+worker.onerror = () => failed("");
+worker.onmessage = ({ data }) => {
+  if (data.type === "progress") $("status").textContent = data.text;
+  if (data.type === "failed") failed(data.text);
+  if (data.type === "ready") {
+    $("version").textContent = data.version;
+    busy(false);
+    show("Готово к проверке");
+  }
+  if (data.type === "error") { busy(false); show("Проверка упала", data.text); }
+  if (data.type === "result") { busy(false); render(data); }
+};
+$("check").addEventListener("click", () => send(false));
+$("fix").addEventListener("click", () => send(true));
+sql.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !$("check").disabled) send(false);
+});
+</script>
+</body>
+</html>
