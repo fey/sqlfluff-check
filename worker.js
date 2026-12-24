@@ -1,5 +1,5 @@
 // Проверка SQL в браузере. Правила, диалекты и версия SQLFluff берутся из check_sql.py.
-import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
+import { loadPyodide, version } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 
 const BRIDGE = `
 import json
@@ -37,32 +37,86 @@ def run(sql, name, fix):
     })
 
 
-run("SELECT 1;", check_sql.DEFAULT, False)
 run
 `;
 
+const PREPARE = `
+import sys, sysconfig
+sys.dont_write_bytecode = False  # скомпилированный код попадёт в кеш
+sysconfig.get_paths()["purelib"]
+`;
+
+// Pygments и diff_cover нужны только командной строке SQLFluff.
+const PACK = `
+import tarfile, sysconfig
+skip = ("./pygments", "./diff_cover")
+with tarfile.open("/tmp/packages.tar", "w") as tar:
+    tar.add(sysconfig.get_paths()["purelib"], ".",
+            filter=lambda item: None if item.name in skip else item)
+`;
+
+const CACHE = "sqlfluff-check";
+
+// Кеш хранит распакованные пакеты и только ускоряет запуск.
+// Если браузер его не даёт, пакеты ставятся заново.
+const readCache = async (key) => {
+  try {
+    const hit = await (await caches.open(CACHE)).match(key);
+    return hit && (await hit.arrayBuffer());
+  } catch {
+    return undefined;
+  }
+};
+const clearCache = () => caches.delete(CACHE).catch(() => {});
+
+const saveCache = async (key, pyodide, run) => {
+  try {
+    for (const dialect of ["postgres", "flink", "prostore"]) run("SELECT 1;", dialect, false);
+    pyodide.runPython(PACK);
+    const packages = pyodide.FS.readFile("/tmp/packages.tar");
+    pyodide.FS.unlink("/tmp/packages.tar");
+    await clearCache();
+    await (await caches.open(CACHE)).put(key, new Response(packages));
+  } catch (error) {
+    console.warn("Кеш не сохранён", error);
+  }
+};
+
 const init = async () => {
-  const response = await fetch("check_sql.py");
+  postMessage({ type: "progress", text: "Запускаю Python…" });
+  const [response, pyodide] = await Promise.all([fetch("check_sql.py"), loadPyodide()]);
   if (!response.ok) throw new Error(`check_sql.py: ${response.status}`);
   const script = await response.text();
   const requirement = script.match(/sqlfluff==[\d.]+/)[0];
-  postMessage({ type: "progress", text: "Загружаю Python…" });
-  const pyodide = await loadPyodide();
+  const key = `packages/${version}/${requirement}.tar`;
+
   postMessage({ type: "progress", text: "Загружаю SQLFluff…" });
-  await pyodide.loadPackage("micropip");
-  await pyodide.pyimport("micropip").install(requirement);
+  const extractDir = pyodide.runPython(PREPARE);
+  const packages = await readCache(key);
+  if (packages) {
+    pyodide.unpackArchive(packages, "tar", { extractDir });
+  } else {
+    await pyodide.loadPackage("micropip");
+    await pyodide.pyimport("micropip").install(requirement);
+  }
   pyodide.FS.writeFile("check_sql.py", script);
   const run = await pyodide.runPythonAsync(BRIDGE);
   postMessage({ type: "ready", version: requirement.replace("==", " ") });
+  // Небольшая пауза, чтобы не задерживать первую проверку.
+  if (!packages) setTimeout(() => saveCache(key, pyodide, run), 1500);
   return run;
 };
 
 const ready = init();
-ready.catch((error) => postMessage({ type: "failed", text: String(error) }));
+ready.catch(async (error) => {
+  await clearCache();
+  postMessage({ type: "failed", text: String(error) });
+});
 
 onmessage = async ({ data }) => {
+  const run = await ready.catch(() => undefined);
+  if (!run) return;
   try {
-    const run = await ready;
     postMessage({ type: "result", ...JSON.parse(run(data.sql, data.dialect, data.fix)) });
   } catch (error) {
     postMessage({ type: "error", text: String(error) });

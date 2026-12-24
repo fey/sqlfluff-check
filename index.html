@@ -54,8 +54,8 @@ li.warning b { color: var(--warn); }
       <option value="flink">Flink SQL</option>
       <option value="prostore">Prostore</option>
     </select>
-    <button class="main" id="check" disabled>Проверить</button>
-    <button id="fix" disabled>Исправить</button>
+    <button class="main" id="check">Проверить</button>
+    <button id="fix">Исправить</button>
     <span class="muted" id="version"></span>
   </div>
   <div class="cols">
@@ -65,7 +65,7 @@ join users u on o.user_id = u.id;
 </textarea>
     <section aria-label="Результат">
       <p id="status" role="status">Загружаю проверку…</p>
-      <p class="muted" id="hint">Первый запуск занимает до минуты, потом быстрее.</p>
+      <p class="muted" id="hint">Можно сразу вставить запрос и нажать «Проверить», проверка начнётся после загрузки.</p>
       <ul id="list"></ul>
     </section>
   </div>
@@ -83,6 +83,7 @@ const $ = (id) => document.getElementById(id);
 const sql = $("sql");
 const buttons = [$("check"), $("fix")];
 let fixing = false;
+let loaded = false;
 
 const show = (status, hint = "") => {
   $("status").textContent = status;
@@ -125,10 +126,14 @@ const send = (fix) => {
   if (!sql.value.trim()) return show("Вставьте запрос");
   fixing = fix;
   busy(true);
-  show("Проверяю…");
+  if (loaded) show("Проверяю…");
+  else $("hint").textContent = "Проверка начнётся сама, как только всё загрузится.";
   worker.postMessage({ sql: sql.value, dialect: $("dialect").value, fix });
 };
-const failed = (text) => show("Проверка не загрузилась", `Нужен доступ к cdn.jsdelivr.net, pypi.org и files.pythonhosted.org. ${text}`);
+const failed = (text) => {
+  busy(true);
+  show("Проверка не загрузилась", `Нужен доступ к cdn.jsdelivr.net, pypi.org и files.pythonhosted.org. ${text}`);
+};
 
 worker.onerror = () => failed("");
 worker.onmessage = ({ data }) => {
@@ -136,8 +141,8 @@ worker.onmessage = ({ data }) => {
   if (data.type === "failed") failed(data.text);
   if (data.type === "ready") {
     $("version").textContent = data.version;
-    busy(false);
-    show("Готово к проверке");
+    loaded = true;
+    show($("check").disabled ? "Проверяю…" : "Готово к проверке");
   }
   if (data.type === "error") { busy(false); show("Проверка упала", data.text); }
   if (data.type === "result") { busy(false); render(data); }
