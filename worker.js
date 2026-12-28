@@ -10,16 +10,14 @@ from sqlfluff.core import FluffConfig, Linter
 
 
 def run(sql, name, fix):
-    config = FluffConfig.from_string(check_sql.make_config(name))
     if not sql.endswith("\\n"):
         sql += "\\n"
-    linted = Linter(config=config).lint_string(sql, fix=fix)
+    # Тот же форматтер, что в командной строке. None означает, что запрос не разобран.
+    fixed = check_sql.format_sql(sql, name) if fix else None
+    config = FluffConfig.from_string(check_sql.make_config(name))
+    linted = Linter(config=config).lint_string(sql if fixed is None else fixed)
     found = linted.get_violations(filter_warning=False)
-    # Как и команда sqlfluff fix, не правим то, что не удалось разобрать.
     broken = any(v.rule_code() in ("PRS", "LXR", "TMP") for v in found)
-    fixed = linted.fix_string()[0] if fix and not broken else None
-    if fixed is not None:
-        found = Linter(config=config).lint_string(fixed).get_violations(filter_warning=False)
     return json.dumps({
         "fixed": fixed,
         "broken": broken,

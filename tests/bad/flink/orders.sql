@@ -1,1 +1,1 @@
-select id from orders;
+SELECT id FROM orders;

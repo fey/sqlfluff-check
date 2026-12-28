@@ -40,10 +40,10 @@ class UserConfigTest(unittest.TestCase):
 
     def test_format_uses_file_and_keeps_other_rules(self):
         self.config.write_text(
-            "[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy = lower\n", encoding="utf-8"
+            "[sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy = upper\n", encoding="utf-8"
         )
-        result = self.run_program("--format", sql="SELECT  id FROM orders o")
-        self.assertEqual((result.returncode, result.stdout), (0, "select id from orders as o"))
+        result = self.run_program("--format", sql="select  id from orders o")
+        self.assertEqual((result.returncode, result.stdout), (0, "SELECT id\n  FROM orders AS o"))
 
     def test_prostore_warning_survives(self):
         self.config.write_text("[sqlfluff]\nwarnings = CP01\n", encoding="utf-8")

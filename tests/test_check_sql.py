@@ -64,8 +64,8 @@ class CheckSqlTest(unittest.TestCase):
             project = Path(tmp) / "мои запросы"
             project.mkdir()
             for number in range(400):
-                (project / f"{number:03}_{'q' * 90}.sql").write_text("SELECT 1;\n", encoding="utf-8")
-            (project / "000.sql").write_text("select 1;\n", encoding="utf-8")
+                (project / f"{number:03}_{'q' * 90}.sql").write_text("select 1;\n", encoding="utf-8")
+            (project / "000.sql").write_text("SELECT 1;\n", encoding="utf-8")
             result = check(project)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("файлов: 401", result.stdout)

@@ -80,7 +80,7 @@ if (location.protocol === "file:") {
 </script>
 <script type="module">
 const RULES = {
-  CP01: "Ключевое слово пишется в верхнем регистре",
+  CP01: "Ключевое слово пишется в нижнем регистре",
   AL01: "Псевдоним таблицы задаётся через AS",
   AM04: "Вместо * перечислите нужные колонки",
   AM05: "Укажите тип соединения, например INNER JOIN",
@@ -113,8 +113,9 @@ const render = ({ violations, fixed, broken }) => {
   const title = errors ? `Нарушений: ${errors}` : broken ? "Проверено не всё" : "Нарушений нет";
   let hint = "";
   if (broken) hint = "Неразобранный участок правилами не проверен.";
-  if (fixing && broken) hint = "Исправить нельзя, пока запрос не разбирается целиком.";
-  if (fixing && !broken) hint = errors ? "Остальное нужно поправить руками." : "Исправлено автоматически.";
+  if (fixing && fixed === null) hint = "Исправить нельзя, пока запрос не разбирается целиком.";
+  if (fixing && fixed !== null && broken) hint = "Отформатировано, но часть запроса правилами не проверена.";
+  if (fixing && !broken) hint = errors ? "Отформатировано. Остальное нужно поправить руками." : "Отформатировано.";
   show(title, hint);
   $("list").append(...violations.map((item) => {
     const row = document.createElement("li");

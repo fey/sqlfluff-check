@@ -1,1 +1,1 @@
-select * from orders o join users u on o.user_id = u.id;
+SELECT * FROM orders o JOIN users u ON o.user_id = u.id;

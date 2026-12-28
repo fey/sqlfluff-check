@@ -1,6 +1,6 @@
-SELECT
-    u.id,
-    count(*) AS orders_count
-FROM orders AS o
-INNER JOIN users AS u ON o.user_id = u.id
-GROUP BY u.id;
+    select u.id,
+           count(*) as orders_count
+      from orders as o
+inner join users as u
+        on o.user_id = u.id
+  group by u.id;

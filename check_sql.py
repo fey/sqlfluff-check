@@ -43,7 +43,7 @@ MAX_COMMAND = 30000
 
 SKIP_DIRS = {".git", ".venv", ".deps", "node_modules"}
 
-# CP01 ключевые слова в верхнем регистре
+# CP01 ключевые слова в нижнем регистре
 # AL01 псевдоним таблицы через AS
 # AM04 без SELECT *
 # AM05 тип соединения указан явно: INNER JOIN, LEFT JOIN
@@ -54,7 +54,7 @@ templater = raw
 large_file_skip_byte_limit = 0
 
 [sqlfluff:rules:capitalisation.keywords]
-capitalisation_policy = upper
+capitalisation_policy = lower
 
 [sqlfluff:rules:aliasing.table]
 aliasing = explicit
@@ -92,7 +92,9 @@ def make_config(name, layout=False):
     if name in PARSE_ERRORS_AS_WARNINGS:
         main_section["warnings"] = ",".join(filter(None, [main_section.get("warnings"), "PRS"]))
     if layout:
-        main_section["rules"] += ",layout"  # форматтер ещё расставляет отступы и переносы
+        main_section["rules"] += ",layout"  # форматтер ещё расставляет пробелы
+        # Строки запроса разбивает align(), а эти правила при переносе уводят комментарии на другое место.
+        main_section["exclude_rules"] = ",".join(filter(None, [main_section.get("exclude_rules"), "LT05,LT09"]))
     result = io.StringIO()
     parser.write(result)
     return result.getvalue()
@@ -146,16 +148,322 @@ def lint(name, files):
         return max(subprocess.run(command + batch, env=env).returncode for batch in split(files))
 
 
+# Раскладка запроса. Ключевые слова прижаты вправо, поля и условия стоят колонкой:
+#
+#    select a.id,
+#           b.name
+#      from orders as a
+# left join users as b
+#        on a.id = b.id
+#     where a.id = 1
+#       and b.name = 'x'
+#
+# Самое длинное ключевое слово запроса начинается с левого края. Пробелы внутри строк уже расставил SQLFluff.
+MAX_LINE = 120
+MAX_KEYWORD = 10  # у более длинных (left outer join) выравнивается только первое слово
+CLAUSES = [
+    phrase.split() for phrase in (
+        "insert into", "delete from", "on conflict", "group by", "order by", "union all", "except all",
+        "intersect all", "select", "from", "where", "having", "qualify", "window", "limit", "offset",
+        "fetch", "returning", "union", "except", "intersect", "minus",
+    )
+]
+JOIN_WORDS = {"natural", "inner", "cross", "left", "right", "full", "outer", "semi", "anti", "asof"}
+LISTS = {"select", "from", "set", "values", "with"}
+CONDITIONS = {"where", "having", "qualify", "on"}
+QUERY_STARTS = {"select", "with"}
+
+
+class Token:
+    def __init__(self, segment, gap):
+        self.text = segment.raw
+        self.gap = gap  # пробелы и переносы перед словом
+        self.comment = segment.is_type("comment")
+        word = self.text.lower()
+        # У имён и строк ключ пустой, поэтому колонку offset не спутать с ключевым словом.
+        self.key = word if segment.is_type("keyword") or word in {"and", "or", "(", ")", ",", ";"} else ""
+
+
+def closing(tokens, start):
+    """Номер скобки или END, которые закрывают «(» или CASE."""
+    opened, closed = ("(", ")") if tokens[start].key == "(" else ("case", "end")
+    depth = 0
+    for index in range(start, len(tokens)):
+        depth += (tokens[index].key == opened) - (tokens[index].key == closed)
+        if not depth:
+            return index
+    raise ValueError("нет закрывающей скобки")
+
+
+def top_level(tokens):
+    """Номера слов вне скобок и CASE. От скобок и CASE виден только номер начала."""
+    index = 0
+    while index < len(tokens):
+        yield index
+        index = closing(tokens, index) + 1 if tokens[index].key in {"(", "case"} else index + 1
+
+
+def first_key(tokens):
+    return next((token.key for token in tokens if not token.comment), "")
+
+
+def cut(tokens, starts):
+    return [tokens[start:end] for start, end in zip(starts, [*starts[1:], len(tokens)]) if start < end]
+
+
+def split_commas(tokens):
+    """Запятая и комментарий на той же строке остаются у предыдущего элемента."""
+    starts = [0]
+    for index in top_level(tokens):
+        if tokens[index].key == ",":
+            index += 1
+            while index < len(tokens) and tokens[index].comment and "\n" not in tokens[index].gap:
+                index += 1
+            starts.append(index)
+    return cut(tokens, starts)
+
+
+def split_conditions(tokens):
+    starts, between = [0], 0
+    for index in top_level(tokens):
+        key = tokens[index].key
+        if key == "between":
+            between += 1
+        elif key == "and" and between:
+            between -= 1
+        elif key in {"and", "or"}:
+            starts.append(index)
+    return cut(tokens, starts)
+
+
+def phrase_size(tokens, index, names):
+    """Сколько слов в ключевой фразе, которая начинается здесь. 0, если это не она."""
+    keys = [token.key for token in tokens[index:index + 4]]
+    last = names[-1] if names else ""
+    if last == "on conflict" and keys[0] != "returning":
+        return 0
+    if keys[0] in JOIN_WORDS or keys[0] == "join":
+        size = next((number for number, key in enumerate(keys) if key not in JOIN_WORDS), 0)
+        return size + 1 if keys[size] == "join" else 0
+    if keys[0] == "from" and index and tokens[index - 1].key == "distinct":
+        return 0  # IS DISTINCT FROM
+    if keys[0] == "on" and last.endswith("join"):
+        return 1
+    if keys[0] in {"with", "values"} and set(names) <= {"insert into"}:
+        return 1
+    if keys[0] == "update" and not names or keys[0] == "set" and names == ["update"]:
+        return 1
+    return next((len(phrase) for phrase in CLAUSES if keys[:len(phrase)] == phrase), 0)
+
+
+def split_clauses(tokens):
+    """Делит запрос на пары: слова ключевой фразы и всё, что идёт после неё. AND и OR тоже начинают пару."""
+    clauses, names, skip = [([], [])], [], 0
+    for index in top_level(tokens):
+        if index < skip:
+            continue
+        size = phrase_size(tokens, index, names)
+        if size:
+            skip = index + size
+            clauses.append((tokens[index:skip], []))
+            names.append(" ".join(token.key for token in tokens[index:skip]))
+        else:
+            end = closing(tokens, index) if tokens[index].key in {"(", "case"} else index
+            clauses[-1][1].extend(tokens[index:end + 1])
+    result = []
+    for phrase, body in clauses:
+        if phrase and body and phrase[-1].key in CONDITIONS:
+            first, *rest = split_conditions(body)
+            result.append((phrase, first))
+            result.extend(([part[0]], part[1:]) for part in rest)
+        elif phrase or body:
+            result.append((phrase, body))
+    return result
+
+
+def is_glued(previous, token):
+    """Перенос после «(» и перед «)» ставил SQLFluff, в одной строке пробел там не нужен."""
+    inside = previous.text in {"(", "["} or token.text in {")", "]", ",", ";"}
+    return not token.gap and not token.comment or "\n" in token.gap and inside
+
+
+def flat(tokens):
+    text = tokens[0].text if tokens else ""
+    for previous, token in zip(tokens, tokens[1:]):
+        text += ("" if is_glued(previous, token) else " ") + token.text
+    return text
+
+
+def is_flat(tokens):
+    """Можно ли писать в одну строку: внутри нет комментариев и вложенных запросов."""
+    return not any(token.comment or token.key in QUERY_STARTS or "\n" in token.text for token in tokens)
+
+
+class Layout:
+    def __init__(self):
+        self.text = ""
+        self.previous = None
+
+    @property
+    def column(self):
+        return len(self.text) - self.text.rfind("\n") - 1
+
+    def newline(self, indent):
+        self.text = self.text.rstrip(" ")
+        if self.text and not self.text.endswith("\n"):
+            self.text += "\n"
+        self.text += " " * indent
+
+    def put(self, token, indent):
+        line = self.text[self.text.rfind("\n") + 1:].strip()
+        # Комментарий на своей строке там и остаётся, а после «--» перенос обязателен.
+        if line and "\n" in token.gap and (token.comment or self.previous.comment):
+            self.newline(indent)
+        elif line and not is_glued(self.previous, token):
+            self.text += " "
+        self.text += token.text
+        self.previous = token
+
+    def fits(self, tokens):
+        return is_flat(tokens) and self.column + len(flat(tokens)) < MAX_LINE
+
+    def expression(self, tokens, indent):
+        index = 0
+        while index < len(tokens):
+            end = index
+            if tokens[index].key in {"(", "case"}:
+                end = closing(tokens, index)
+                write = self.brackets if tokens[index].key == "(" else self.case
+                write(tokens[index:end + 1], indent)
+            else:
+                self.put(tokens[index], indent)
+            index = end + 1
+
+    def brackets(self, tokens, indent):
+        if self.fits(tokens):
+            for token in tokens:
+                self.put(token, indent)
+            return
+        inner = tokens[1:-1]
+        self.put(tokens[0], indent)
+        if first_key(inner) in QUERY_STARTS:
+            self.newline(indent + 4)
+            self.query(inner, indent + 4)
+        elif is_flat(inner):
+            parts = split_commas(inner)
+            for part in parts if len(parts) > 1 else split_conditions(inner):
+                self.newline(indent + 4)
+                self.expression(part, indent + 4)
+        else:
+            self.expression(inner, indent)
+            self.put(tokens[-1], indent)
+            return
+        self.newline(indent)
+        self.put(tokens[-1], indent)
+
+    def case(self, tokens, indent):
+        self.put(tokens[0], indent)
+        left = self.column - len("case")
+        inner = tokens[1:-1]
+        starts = [index for index in top_level(inner) if inner[index].key in {"when", "else"}]
+        self.expression(inner[:starts[0]], left + 8)
+        for part in cut(inner, starts):
+            self.newline(left + 4)
+            then = next((index for index in top_level(part) if part[index].key == "then"), None)
+            if then is None or self.fits(part):
+                self.expression(part, left + 8)
+                continue
+            self.expression(part[:then], left + 8)
+            self.newline(left + 8)
+            self.expression(part[then:], left + 8)
+        self.newline(left)
+        self.put(tokens[-1], left)
+
+    def query(self, tokens, left):
+        clauses = split_clauses(tokens)
+        sizes = []
+        for phrase, _ in clauses:
+            size = len(" ".join(token.text for token in phrase))
+            sizes.append(size if size <= MAX_KEYWORD else len(phrase[0].text))
+        edge = left + max(len("select"), *sizes)
+        for (phrase, body), size in zip(clauses, sizes):
+            self.newline(edge - size if phrase else left)
+            for token in phrase:
+                self.put(token, left)
+            name = " ".join(token.key for token in phrase)
+            by_line = name in LISTS or name in {"group by", "order by"} and not self.fits(body)
+            for number, part in enumerate(split_commas(body) if by_line else [body]):
+                if number:
+                    self.newline(edge + 1)
+                self.expression(part, edge + 1 if phrase else left)
+
+
+def split_statements(tree):
+    """Делит дерево SQLFluff на запросы. Комментарий на строке с «;» остаётся у своего запроса."""
+    statements, gap, ended = [[]], "", False
+    for segment in tree.raw_segments:
+        if segment.is_type("whitespace", "newline"):
+            gap += segment.raw
+        elif segment.raw:
+            token, gap = Token(segment, gap), ""
+            if ended and not (token.comment and "\n" not in token.gap):
+                statements.append([])
+                ended = False
+            statements[-1].append(token)
+            ended = ended or token.key == ";"
+    return [tokens for tokens in statements if tokens]
+
+
+def query_start(tokens):
+    """С какого слова начинается запрос, который надо выровнять. CREATE TABLE остаётся в виде от SQLFluff."""
+    if any(token.key == "match_recognize" for token in tokens):
+        return len(tokens)
+    if first_key(tokens) in QUERY_STARTS | {"insert", "update", "delete", "values", "("}:
+        return 0
+    if first_key(tokens) == "create":
+        for index in top_level(tokens):
+            if tokens[index].key == "as" and first_key(tokens[index + 1:]) in QUERY_STARTS:
+                return index + 1
+    return len(tokens)
+
+
+def align(tree):
+    layout = Layout()
+    for tokens in split_statements(tree):
+        if layout.text:
+            layout.text += "\n\n" if tokens[0].gap.count("\n") > 1 else "\n"
+        while tokens and tokens[0].comment:
+            layout.text += tokens[0].text
+            layout.previous = tokens.pop(0)
+            if tokens:
+                layout.text += "\n" * min(tokens[0].gap.count("\n"), 2) or " "
+        end = next((index for index, token in enumerate(tokens) if token.key == ";"), len(tokens))
+        body = tokens[:end]
+        start = query_start(body)
+        for number, token in enumerate(body[:start]):
+            layout.text += (token.gap if number else "") + token.text
+            layout.previous = token
+        if start < end:
+            layout.query(body[start:], 0)
+        for token in tokens[end:]:
+            layout.put(token, 0)
+    # Раскладка меняет только пробелы. Если изменилось что-то ещё, остаётся вариант SQLFluff.
+    same = "".join(layout.text.split()) == "".join(tree.raw.split())
+    return layout.text if same else tree.raw
+
+
 def format_sql(sql, name):
     """Возвращает отформатированный запрос или None, если он не разобран."""
     from sqlfluff.core import FluffConfig, Linter
 
-    config = FluffConfig.from_string(make_config(name, layout=True))
-    linted = Linter(config=config).lint_string(sql.rstrip() + "\n", fix=True)
-    if any(v.rule_code() in ("PRS", "LXR", "TMP") for v in linted.get_violations(filter_warning=False)):
-        return None
     tail = sql[len(sql.rstrip()):]
-    return linted.fix_string()[0].rstrip() + tail
+    # Prostore и Flink понимают больше, чем их диалекты в SQLFluff, например SIMILAR TO. Тогда выручает PostgreSQL.
+    for dialect in dict.fromkeys((name, "postgres")):
+        config = FluffConfig.from_string(make_config(dialect, layout=True))
+        linted = Linter(config=config).lint_string(sql.strip() + "\n", fix=True)
+        if not any(v.rule_code() in ("PRS", "LXR", "TMP") for v in linted.get_violations(filter_warning=False)):
+            return align(linted.tree).rstrip() + tail
+    return None
 
 
 def format_stdin(name):

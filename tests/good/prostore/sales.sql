@@ -1,1 +1,1 @@
-CREATE LOGICAL TABLE sales (id BIGINT NOT NULL, amount INT, PRIMARY KEY (id)) DISTRIBUTED BY (id);
+create logical table sales (id BIGINT not null, amount INT, primary key (id)) distributed by (id);

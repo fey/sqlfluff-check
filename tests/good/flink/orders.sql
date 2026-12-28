@@ -1,11 +1,10 @@
-CREATE TABLE orders (
+create table orders (
     id BIGINT,
     ts TIMESTAMP(3),
-    WATERMARK FOR ts AS ts - INTERVAL '5' SECOND
-) WITH ('connector' = 'kafka', 'topic' = 'orders');
+    watermark for ts as ts - interval '5' second
+) with ('connector' = 'kafka', 'topic' = 'orders');
 
-SELECT
-    window_start,
-    SUM(id) AS total
-FROM TABLE(TUMBLE(TABLE orders, DESCRIPTOR(ts), INTERVAL '5' MINUTES))
-GROUP BY window_start;
+  select window_start,
+         SUM(id) as total
+    from TABLE(TUMBLE(table orders, descriptor (ts), interval '5' MINUTES))
+group by window_start;
