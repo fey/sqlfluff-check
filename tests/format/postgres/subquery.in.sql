@@ -1,0 +1,1 @@
+select q.id,(select max(p.paid_at) from payments p where p.order_id=q.id) as last_paid from (select o.id from orders o where o.id in (select order_id from refunds where amount>(select avg(amount) from refunds))) q where not exists (select 1 from blocked b where b.id=q.id);

@@ -1,0 +1,1 @@
+SELECT o.id, u.name, p.title FROM shop.orders o JOIN shop.users u ON o.user_id=u.id AND u.active LEFT JOIN shop.products p ON p.id=o.product_id CROSS JOIN shop.settings s WHERE o.created_at>='2026-01-01' AND (o.status='new' OR o.status='paid') ORDER BY o.id DESC LIMIT 10 OFFSET 20;

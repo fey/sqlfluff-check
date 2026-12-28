@@ -1,0 +1,1 @@
+SELECT CASE WHEN LOWER(article) SIMILAR TO '%ст\.[0-9]%' THEN 1 ELSE 2 END AS article FROM sales.docs LIMIT 100;

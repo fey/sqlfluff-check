@@ -1,0 +1,1 @@
+SELECT CASE WHEN LOWER(article) SIMILAR TO '%ст\. [0-9][0-9]%' THEN SUBSTRING(article, POSITION('ст.' IN LOWER(article)) + 4, 2) WHEN LOWER(article) SIMILAR TO '%ст\.[0-9][0-9]%' THEN SUBSTRING(article, POSITION('ст.' IN LOWER(article)) + 3, 2) ELSE NULL END AS article FROM schema_name.table_name LIMIT 100;
