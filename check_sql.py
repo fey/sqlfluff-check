@@ -92,7 +92,10 @@ def make_config(name, layout=False):
     if name in PARSE_ERRORS_AS_WARNINGS:
         main_section["warnings"] = ",".join(filter(None, [main_section.get("warnings"), "PRS"]))
     if layout:
-        main_section["rules"] += ",layout"  # форматтер ещё расставляет пробелы
+        main_section["rules"] += ",layout,CP04"  # форматтер ещё расставляет пробелы и меняет регистр NULL и TRUE
+        keywords, literals = "sqlfluff:rules:capitalisation.keywords", "sqlfluff:rules:capitalisation.literals"
+        if literals not in parser:
+            parser[literals] = {"capitalisation_policy": parser[keywords]["capitalisation_policy"]}
         # Строки запроса разбивает align(), а эти правила при переносе уводят комментарии на другое место.
         main_section["exclude_rules"] = ",".join(filter(None, [main_section.get("exclude_rules"), "LT05,LT09"]))
     result = io.StringIO()
@@ -172,6 +175,7 @@ JOIN_WORDS = {"natural", "inner", "cross", "left", "right", "full", "outer", "se
 LISTS = {"select", "from", "set", "values", "with"}
 CONDITIONS = {"where", "having", "qualify", "on"}
 QUERY_STARTS = {"select", "with"}
+PAIRS = {"(": ")", "[": "]", "case": "end"}
 
 
 class Token:
@@ -181,12 +185,13 @@ class Token:
         self.comment = segment.is_type("comment")
         word = self.text.lower()
         # У имён и строк ключ пустой, поэтому колонку offset не спутать с ключевым словом.
-        self.key = word if segment.is_type("keyword") or word in {"and", "or", "(", ")", ",", ";"} else ""
+        self.key = word if segment.is_type("keyword") or word in {"and", "or", "(", ")", "[", "]", ",", ";"} else ""
 
 
 def closing(tokens, start):
-    """Номер скобки или END, которые закрывают «(» или CASE."""
-    opened, closed = ("(", ")") if tokens[start].key == "(" else ("case", "end")
+    """Номер скобки или END, которые закрывают скобку или CASE."""
+    opened = tokens[start].key
+    closed = PAIRS[opened]
     depth = 0
     for index in range(start, len(tokens)):
         depth += (tokens[index].key == opened) - (tokens[index].key == closed)
@@ -200,7 +205,7 @@ def top_level(tokens):
     index = 0
     while index < len(tokens):
         yield index
-        index = closing(tokens, index) + 1 if tokens[index].key in {"(", "case"} else index + 1
+        index = closing(tokens, index) + 1 if tokens[index].key in PAIRS else index + 1
 
 
 def first_key(tokens):
@@ -268,7 +273,7 @@ def split_clauses(tokens):
             clauses.append((tokens[index:skip], []))
             names.append(" ".join(token.key for token in tokens[index:skip]))
         else:
-            end = closing(tokens, index) if tokens[index].key in {"(", "case"} else index
+            end = closing(tokens, index) if tokens[index].key in PAIRS else index
             clauses[-1][1].extend(tokens[index:end + 1])
     result = []
     for phrase, body in clauses:
@@ -331,9 +336,9 @@ class Layout:
         index = 0
         while index < len(tokens):
             end = index
-            if tokens[index].key in {"(", "case"}:
+            if tokens[index].key in PAIRS:
                 end = closing(tokens, index)
-                write = self.brackets if tokens[index].key == "(" else self.case
+                write = self.case if tokens[index].key == "case" else self.brackets
                 write(tokens[index:end + 1], indent)
             else:
                 self.put(tokens[index], indent)
@@ -378,6 +383,23 @@ class Layout:
             self.expression(part[then:], left + 8)
         self.newline(left)
         self.put(tokens[-1], left)
+
+    def table(self, tokens):
+        """CREATE TABLE: каждая колонка на своей строке."""
+        start = next(index for index in top_level(tokens) if tokens[index].key == "(")
+        end = closing(tokens, start)
+        self.expression(tokens[:start], 0)
+        self.put(tokens[start], 0)
+        nested = 0  # запятая внутри типа ROW<a INT, b STRING> колонки не разделяет
+        for part in split_commas(tokens[start + 1:end]):
+            if not nested:
+                self.newline(4)
+            self.expression(part, 4)
+            text = "".join(part[index].text for index in top_level(part) if set(part[index].text) <= set("<>"))
+            nested += text.count("<") - text.count(">")
+        self.newline(0)
+        self.put(tokens[end], 0)
+        self.expression(tokens[end + 1:], 0)
 
     def query(self, tokens, left):
         clauses = split_clauses(tokens)
@@ -427,6 +449,13 @@ def query_start(tokens):
     return len(tokens)
 
 
+def has_columns(tokens):
+    """Есть ли в CREATE TABLE список колонок. У PARTITION OF и CREATE TABLE AS первые скобки означают другое."""
+    keys = [token.key for token in tokens]
+    head = keys[:keys.index("(")] if "(" in keys else []
+    return keys[:1] == ["create"] and "table" in head and not {"partition", "as", "values"} & set(head)
+
+
 def align(tree):
     layout = Layout()
     for tokens in split_statements(tree):
@@ -440,10 +469,13 @@ def align(tree):
         end = next((index for index, token in enumerate(tokens) if token.key == ";"), len(tokens))
         body = tokens[:end]
         start = query_start(body)
+        if start == end and has_columns(body):
+            layout.table(body)
+            body, start = [], 0
         for number, token in enumerate(body[:start]):
             layout.text += (token.gap if number else "") + token.text
             layout.previous = token
-        if start < end:
+        if body[start:]:
             layout.query(body[start:], 0)
         for token in tokens[end:]:
             layout.put(token, 0)

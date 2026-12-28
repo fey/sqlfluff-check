@@ -123,7 +123,7 @@ left join users as u
           )
 ```
 
-Так выглядят `select`, `insert`, `update`, `delete` и запрос внутри `create view`. Для `create table` и остальных команд остаётся раскладка SQLFluff. Если запрос не разбирается в диалекте Flink или Prostore, форматтер пробует PostgreSQL.
+Так выглядят `select`, `insert`, `update`, `delete` и запрос внутри `create view`. В `create table` каждая колонка стоит на своей строке, для остальных команд остаётся раскладка SQLFluff. Если запрос не разбирается в диалекте Flink или Prostore, форматтер пробует PostgreSQL.
 
 ## Правила
 
