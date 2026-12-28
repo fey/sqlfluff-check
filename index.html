@@ -140,7 +140,8 @@ const send = (fix) => {
 };
 const failed = (text) => {
   busy(true);
-  show("Проверка не загрузилась", `Нужен доступ к cdn.jsdelivr.net, pypi.org и files.pythonhosted.org. ${text}`);
+  const access = "Нужен доступ к cdn.jsdelivr.net, pypi.org и files.pythonhosted.org. ";
+  show("Проверка не загрузилась", text.includes("install.py") ? text : access + text);
 };
 
 worker.onerror = () => failed("");

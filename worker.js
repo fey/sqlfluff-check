@@ -1,5 +1,7 @@
 // Проверка SQL в браузере. Правила, диалекты и версия SQLFluff берутся из check_sql.py.
-import { loadPyodide, version } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
+// Версию Pyodide отсюда же берёт install.py.
+const CDN = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
+const LOCAL = new URL(".deps/web/", self.location.href).href;
 
 const BRIDGE = `
 import json
@@ -82,18 +84,32 @@ const saveCache = async (key, pyodide, run) => {
   }
 };
 
+// Что скачал install.py. На опубликованной странице этого каталога нет.
+const readManifest = async () => {
+  if (!["127.0.0.1", "localhost"].includes(self.location.hostname)) return undefined;
+  const response = await fetch(`${LOCAL}manifest.json`, { cache: "no-cache" });
+  return response.ok ? response.json() : undefined;
+};
+
 const init = async () => {
   postMessage({ type: "progress", text: "Запускаю Python…" });
-  const [response, pyodide] = await Promise.all([fetch("check_sql.py", { cache: "no-cache" }), loadPyodide()]);
+  const [response, manifest] = await Promise.all([fetch("check_sql.py", { cache: "no-cache" }), readManifest()]);
   if (!response.ok) throw new Error(`check_sql.py: ${response.status}`);
   const script = await response.text();
   const requirement = script.match(/sqlfluff==[\d.]+/)[0];
+  if (manifest && (manifest.requirement !== requirement || manifest.cdn !== CDN)) {
+    throw new Error("Версии в .deps/ устарели, запустите ещё раз: uv run install.py");
+  }
+  const { loadPyodide, version } = await import(`${manifest ? LOCAL : CDN}pyodide.mjs`);
+  const pyodide = await loadPyodide();
   const key = `packages/${version}/${requirement}.tar`;
 
   postMessage({ type: "progress", text: "Загружаю SQLFluff…" });
   const extractDir = pyodide.runPython(PREPARE);
-  const packages = await readCache(key);
-  if (packages) {
+  const packages = manifest ? undefined : await readCache(key);
+  if (manifest) {
+    await pyodide.loadPackage(manifest.wheels.map((name) => LOCAL + name));
+  } else if (packages) {
     pyodide.unpackArchive(packages, "tar", { extractDir });
   } else {
     await pyodide.loadPackage("micropip");
@@ -103,7 +119,7 @@ const init = async () => {
   const run = await pyodide.runPythonAsync(BRIDGE);
   postMessage({ type: "ready", version: requirement.replace("==", " ") });
   // Небольшая пауза, чтобы не задерживать первую проверку.
-  if (!packages) setTimeout(() => saveCache(key, pyodide, run), 1500);
+  if (!manifest && !packages) setTimeout(() => saveCache(key, pyodide, run), 1500);
   return run;
 };
 

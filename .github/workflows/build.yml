@@ -1,0 +1,58 @@
+name: build
+
+on:
+  push:
+    branches: [main, "build/**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            binary: dist/sql-check/sql-check.exe
+          # Старая Ubuntu, чтобы программа запускалась и на старых дистрибутивах.
+          - os: ubuntu-22.04
+            binary: dist/sql-check/sql-check
+          - os: macos-15
+            binary: dist/sql-check/sql-check
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run build.py
+      - name: Тесты скриптов
+        run: uv run python -m unittest discover tests
+      - name: Тесты собранной программы
+        run: uv run python -m unittest discover tests
+        env:
+          SQL_CHECK_BIN: ${{ github.workspace }}/${{ matrix.binary }}
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sql-check-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

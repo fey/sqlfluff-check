@@ -8,11 +8,14 @@
     uv run check_sql.py sql/                    каталог, рекурсивно
     uv run check_sql.py a.sql b.sql             отдельные файлы
     uv run check_sql.py --dialect flink jobs/   диалект задан вручную
+    uv run check_sql.py --format < a.sql        отформатировать запрос для редактора
 
 Код выхода: 0 всё чисто, 1 есть нарушения, 2 проверять нечего или ошибка запуска.
 """
 
 import argparse
+import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -33,12 +36,18 @@ DIALECTS = {"postgres": "postgres", "flink": "flink", "prostore": "ansi"}
 # Для этих диалектов неразобранный синтаксис даёт предупреждение и не роняет проверку.
 PARSE_ERRORS_AS_WARNINGS = {"prostore"}
 
-SKIP_DIRS = {".git", ".venv", "node_modules"}
+# В Windows команда не бывает длиннее 32767 символов, файлы передаются частями.
+MAX_COMMAND = 30000
+
+SKIP_DIRS = {".git", ".venv", ".deps", "node_modules"}
 
 # CP01 ключевые слова в верхнем регистре
 # AL01 псевдоним таблицы через AS
 # AM04 без SELECT *
 # AM05 тип соединения указан явно: INNER JOIN, LEFT JOIN
+CHECK_RULES = "rules = CP01,AL01,AM04,AM05"
+# Форматтер ещё расставляет отступы и переносы. AM04 сам не исправляется.
+FORMAT_RULES = "rules = CP01,AL01,AM05,layout"
 CONFIG = """\
 [sqlfluff]
 rules = CP01,AL01,AM04,AM05
@@ -79,6 +88,17 @@ def detect_dialect(file):
     return DEFAULT
 
 
+def split(files):
+    batch, length = [], 0
+    for file in map(str, files):
+        if batch and length + len(file) + 3 > MAX_COMMAND:
+            yield batch
+            batch, length = [], 0
+        batch.append(file)
+        length += len(file) + 3  # пробел и кавычки
+    yield batch
+
+
 def lint(name, files):
     extra = "warnings = PRS\n" if name in PARSE_ERRORS_AS_WARNINGS else ""
     with tempfile.TemporaryDirectory() as tmp:
@@ -88,16 +108,63 @@ def lint(name, files):
             sys.executable, "-m", "sqlfluff", "lint",
             "--ignore-local-config", "--config", str(config),
             "--dialect", DIALECTS[name], "--disable-progress-bar",
-            "--", *map(str, files),
+            "--",
         ]
-        return subprocess.run(command).returncode
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        return max(subprocess.run(command + batch, env=env).returncode for batch in split(files))
+
+
+def format_sql(sql, name):
+    """Возвращает отформатированный запрос или None, если он не разобран."""
+    from sqlfluff.core import FluffConfig, Linter
+
+    config = FluffConfig.from_string(
+        CONFIG.format(extra=f"dialect = {DIALECTS[name]}\n").replace(CHECK_RULES, FORMAT_RULES)
+    )
+    linted = Linter(config=config).lint_string(sql.rstrip() + "\n", fix=True)
+    if any(v.rule_code() in ("PRS", "LXR", "TMP") for v in linted.get_violations(filter_warning=False)):
+        return None
+    tail = sql[len(sql.rstrip()):]
+    return linted.fix_string()[0].rstrip() + tail
+
+
+def format_stdin(name):
+    # DBeaver подставляет в запрос всё, что программа напечатала, включая stderr, и не смотрит на код выхода.
+    # Поэтому при любой неудаче возвращаем исходный текст, а причину пишем только человеку в терминал.
+    logging.disable(logging.CRITICAL)
+    source = sys.stdin.buffer.read()
+    result, problem = None, "запрос не разобран"
+    try:
+        text = source.decode("utf-8")
+        if not text.strip():
+            result = text
+        else:
+            result = format_sql(text.replace("\r\n", "\n"), name)
+            if result is not None and "\r\n" in text:
+                result = result.replace("\n", "\r\n")
+    except Exception as error:
+        problem = str(error)
+    sys.stdout.buffer.write(source if result is None else result.encode("utf-8"))
+    sys.stdout.buffer.flush()
+    if result is None:
+        if sys.stderr.isatty():
+            print(f"Не отформатировано: {problem}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")  # в Windows вывод в файл или конвейер идёт в другой кодировке
     parser = argparse.ArgumentParser(description="Проверка SQL по общим правилам команды")
-    parser.add_argument("paths", nargs="+", type=Path, help="файлы и каталоги")
+    parser.add_argument("paths", nargs="*", type=Path, help="файлы и каталоги")
     parser.add_argument("--dialect", choices=DIALECTS, help="не определять диалект по пути")
+    parser.add_argument("--format", action="store_true", help="отформатировать запрос из stdin в stdout")
     args = parser.parse_args()
+    if args.format == bool(args.paths):
+        parser.error("укажите файлы и каталоги или один параметр --format")
+    if args.format:
+        return format_stdin(args.dialect or DEFAULT)
 
     try:
         files = find_files(args.paths)

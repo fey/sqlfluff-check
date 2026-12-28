@@ -14,8 +14,13 @@ from pathlib import Path
 
 
 class Handler(SimpleHTTPRequestHandler):
-    # В Windows тип .js берётся из реестра и бывает неверным, тогда браузер не запустит worker.js.
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript"}
+    # В Windows типы берутся из реестра и бывают неверными, тогда браузер не запустит worker.js и Pyodide.
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".js": "text/javascript",
+        ".mjs": "text/javascript",
+        ".wasm": "application/wasm",
+    }
 
     def end_headers(self):
         # Правка правил в check_sql.py видна сразу после обновления страницы.
@@ -26,13 +31,15 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
-def main():
+def main(root=Path(__file__).resolve().parent):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")  # в Windows вывод в файл или конвейер идёт в другой кодировке
     parser = argparse.ArgumentParser(description="Страница проверки SQL на своём компьютере")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-open", action="store_true", help="не открывать браузер")
     args = parser.parse_args()
 
-    handler = partial(Handler, directory=str(Path(__file__).resolve().parent))
+    handler = partial(Handler, directory=str(root))
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     except OSError as error:
