@@ -23,6 +23,10 @@ def restore_library_path():
 
 
 def main():
+    # В Windows вывод в конвейер идёт в cp1252 или cp1251, и SQLFluff падает на имени файла с другими буквами.
+    # Кодировку меняем до импорта SQLFluff, он запоминает потоки вывода.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     # check_sql.py запускает SQLFluff как «python -m sqlfluff», здесь вместо python сама программа.
     if sys.argv[1:3] == ["-m", "sqlfluff"]:
         from sqlfluff.cli.commands import cli
