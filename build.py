@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 
+import check_sql
 import install
 
 PYTHON = "3.13"
@@ -46,6 +47,8 @@ def main():
          "--add-data", f"{page}:page", str(root / "app.py")],
         check=True, cwd=root,
     )
+    example = "# Чтобы включить свои правила, переименуйте файл в sql-check.cfg\n" + check_sql.CONFIG
+    (dist / NAME / "sql-check.example.cfg").write_text(example, encoding="utf-8")
     system = platform.system()
     target = f"{NAME}-{SYSTEMS[system]}-{MACHINES[platform.machine().lower()]}"
     archive = shutil.make_archive(

@@ -14,6 +14,8 @@
 """
 
 import argparse
+import configparser
+import io
 import logging
 import os
 import subprocess
@@ -45,15 +47,12 @@ SKIP_DIRS = {".git", ".venv", ".deps", "node_modules"}
 # AL01 псевдоним таблицы через AS
 # AM04 без SELECT *
 # AM05 тип соединения указан явно: INNER JOIN, LEFT JOIN
-CHECK_RULES = "rules = CP01,AL01,AM04,AM05"
-# Форматтер ещё расставляет отступы и переносы. AM04 сам не исправляется.
-FORMAT_RULES = "rules = CP01,AL01,AM05,layout"
 CONFIG = """\
 [sqlfluff]
 rules = CP01,AL01,AM04,AM05
 templater = raw
 large_file_skip_byte_limit = 0
-{extra}
+
 [sqlfluff:rules:capitalisation.keywords]
 capitalisation_policy = upper
 
@@ -63,6 +62,40 @@ aliasing = explicit
 [sqlfluff:rules:ambiguous.join]
 fully_qualify_join_types = inner
 """
+
+
+# Необязательный файл с правилами рядом с программой. Его настройки заменяют встроенные.
+USER_CONFIG = "sql-check.cfg"
+
+
+def user_config_path():
+    program = sys.executable if getattr(sys, "frozen", False) else __file__
+    path = Path(program).resolve().parent / USER_CONFIG
+    return path if path.is_file() else None
+
+
+def make_config(name, layout=False):
+    """Собирает настройки SQLFluff: встроенные, поверх них файл пользователя, поверх диалект."""
+    parser = configparser.ConfigParser(delimiters="=", interpolation=None)
+    parser.optionxform = str
+    parser.read_string(CONFIG)
+    path = user_config_path()
+    if path:
+        try:
+            parser.read_string(path.read_text(encoding="utf-8-sig"), source=str(path))
+        except UnicodeDecodeError:
+            raise ValueError(f"Файл {path} нужно сохранить в UTF-8") from None
+        except configparser.Error as error:
+            raise ValueError(f"Ошибка в файле правил. {error}") from None
+    main_section = parser["sqlfluff"]
+    main_section["dialect"] = DIALECTS[name]
+    if name in PARSE_ERRORS_AS_WARNINGS:
+        main_section["warnings"] = ",".join(filter(None, [main_section.get("warnings"), "PRS"]))
+    if layout:
+        main_section["rules"] += ",layout"  # форматтер ещё расставляет отступы и переносы
+    result = io.StringIO()
+    parser.write(result)
+    return result.getvalue()
 
 
 def find_files(paths):
@@ -100,14 +133,13 @@ def split(files):
 
 
 def lint(name, files):
-    extra = "warnings = PRS\n" if name in PARSE_ERRORS_AS_WARNINGS else ""
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "sqlfluff.cfg"
-        config.write_text(CONFIG.format(extra=extra), encoding="utf-8")
+        config.write_text(make_config(name), encoding="utf-8")
         command = [
             sys.executable, "-m", "sqlfluff", "lint",
             "--ignore-local-config", "--config", str(config),
-            "--dialect", DIALECTS[name], "--disable-progress-bar",
+            "--disable-progress-bar",
             "--",
         ]
         env = {**os.environ, "PYTHONUTF8": "1"}
@@ -118,9 +150,7 @@ def format_sql(sql, name):
     """Возвращает отформатированный запрос или None, если он не разобран."""
     from sqlfluff.core import FluffConfig, Linter
 
-    config = FluffConfig.from_string(
-        CONFIG.format(extra=f"dialect = {DIALECTS[name]}\n").replace(CHECK_RULES, FORMAT_RULES)
-    )
+    config = FluffConfig.from_string(make_config(name, layout=True))
     linted = Linter(config=config).lint_string(sql.rstrip() + "\n", fix=True)
     if any(v.rule_code() in ("PRS", "LXR", "TMP") for v in linted.get_violations(filter_warning=False)):
         return None
@@ -179,10 +209,16 @@ def main():
     for file in files:
         groups.setdefault(args.dialect or detect_dialect(file), []).append(file)
 
+    if user_config_path():
+        print(f"Правила дополнены из {user_config_path()}", flush=True)
     codes = []
     for name, group in groups.items():
         print(f"\n### {name}, файлов: {len(group)}", flush=True)
-        codes.append(lint(name, group))
+        try:
+            codes.append(lint(name, group))
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
     return max(codes)
 
 

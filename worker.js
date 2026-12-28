@@ -10,10 +10,7 @@ from sqlfluff.core import FluffConfig, Linter
 
 
 def run(sql, name, fix):
-    extra = "warnings = PRS\\n" if name in check_sql.PARSE_ERRORS_AS_WARNINGS else ""
-    config = FluffConfig.from_string(
-        check_sql.CONFIG.format(extra=f"dialect = {check_sql.DIALECTS[name]}\\n{extra}")
-    )
+    config = FluffConfig.from_string(check_sql.make_config(name))
     if not sql.endswith("\\n"):
         sql += "\\n"
     linted = Linter(config=config).lint_string(sql, fix=fix)
@@ -84,16 +81,26 @@ const saveCache = async (key, pyodide, run) => {
   }
 };
 
-// Что скачал install.py. На опубликованной странице этого каталога нет.
+// Что скачал install.py и файл правил рядом с программой. На опубликованной странице их нет.
+const isLocal = ["127.0.0.1", "localhost"].includes(self.location.hostname);
+const readUserConfig = async () => {
+  if (!isLocal) return undefined;
+  const response = await fetch("sql-check.cfg", { cache: "no-cache" });
+  return response.ok ? new Uint8Array(await response.arrayBuffer()) : undefined;
+};
 const readManifest = async () => {
-  if (!["127.0.0.1", "localhost"].includes(self.location.hostname)) return undefined;
+  if (!isLocal) return undefined;
   const response = await fetch(`${LOCAL}manifest.json`, { cache: "no-cache" });
   return response.ok ? response.json() : undefined;
 };
 
 const init = async () => {
   postMessage({ type: "progress", text: "Запускаю Python…" });
-  const [response, manifest] = await Promise.all([fetch("check_sql.py", { cache: "no-cache" }), readManifest()]);
+  const [response, manifest, userConfig] = await Promise.all([
+    fetch("check_sql.py", { cache: "no-cache" }),
+    readManifest(),
+    readUserConfig(),
+  ]);
   if (!response.ok) throw new Error(`check_sql.py: ${response.status}`);
   const script = await response.text();
   const requirement = script.match(/sqlfluff==[\d.]+/)[0];
@@ -116,6 +123,7 @@ const init = async () => {
     await pyodide.pyimport("micropip").install(requirement);
   }
   pyodide.FS.writeFile("check_sql.py", script);
+  if (userConfig?.length) pyodide.FS.writeFile("sql-check.cfg", userConfig);
   const run = await pyodide.runPythonAsync(BRIDGE);
   postMessage({ type: "ready", version: requirement.replace("==", " ") });
   // Небольшая пауза, чтобы не задерживать первую проверку.

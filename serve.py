@@ -12,6 +12,8 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import check_sql
+
 
 class Handler(SimpleHTTPRequestHandler):
     # В Windows типы берутся из реестра и бывают неверными, тогда браузер не запустит worker.js и Pyodide.
@@ -21,6 +23,18 @@ class Handler(SimpleHTTPRequestHandler):
         ".mjs": "text/javascript",
         ".wasm": "application/wasm",
     }
+
+    def do_GET(self):
+        if self.path.split("?")[0] != f"/{check_sql.USER_CONFIG}":
+            return super().do_GET()
+        # Файл правил лежит рядом с программой, а не в каталоге страницы. Нет файла, значит пустой ответ.
+        path = check_sql.user_config_path()
+        data = path.read_bytes() if path else b""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def end_headers(self):
         # Правка правил в check_sql.py видна сразу после обновления страницы.
