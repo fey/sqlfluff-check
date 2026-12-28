@@ -20,8 +20,6 @@ jobs:
           # Старая Ubuntu, чтобы программа запускалась и на старых дистрибутивах.
           - os: ubuntu-22.04
             binary: dist/sql-check/sql-check
-          - os: macos-15
-            binary: dist/sql-check/sql-check
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
